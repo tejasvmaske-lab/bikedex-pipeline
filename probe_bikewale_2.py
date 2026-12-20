@@ -3,20 +3,7 @@ import re
 from playwright.sync_api import sync_playwright
 import os
 from supabase import create_client, Client
-
-TEST_URLS = [
-  "https://www.bikewale.com/aprilia-bikes/tuono-660/",
-  "https://www.bikewale.com/bajaj-bikes/cng-freedom-125/",
-  "https://www.bikewale.com/bajaj-bikes/dominar-250/",
-  "https://www.bikewale.com/bajaj-bikes/dominar-400/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-125/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-150/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-220f/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-n125/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-n160-4v/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-n160/",
-  "https://www.bikewale.com/bajaj-bikes/pulsar-n250-ss/"
-]
+from get_bike_url import fetch_all_bike_urls
 
 def get_supabase_client() -> Client:
     url = os.environ["SUPABASE_URL"]
@@ -290,13 +277,7 @@ def parse_bike(page, url):
 def main():
     supabase = get_supabase_client()
     existing_urls = fetch_existing_urls(supabase)
-
-    urls_to_scrape = [u for u in TEST_URLS if u.strip() not in existing_urls]
-    if not urls_to_scrape:
-        print("[BikeDex Scraper] No new bikes to scrape.")
-        return
-
-    print(f"[BikeDex Scraper] Scraping {len(urls_to_scrape)} new bike(s)...")
+    print(f"[BikeDex Scraper] Found {len(existing_urls)} existing URL(s) in Supabase.")
 
     rows = []
     with sync_playwright() as p:
@@ -309,6 +290,19 @@ def main():
             )
         )
         page = context.new_page()
+
+        discovered_urls = fetch_all_bike_urls(page)
+        urls_to_scrape = [u for u in discovered_urls if u.strip() not in existing_urls]
+
+        print(
+            f"[BikeDex Scraper] Discovered {len(discovered_urls)} live URL(s) "
+            f"→ {len(urls_to_scrape)} new bike(s) to scrape."
+        )
+
+        if not urls_to_scrape:
+            print("[BikeDex Scraper] Everything is up to date.")
+            browser.close()
+            return
 
         for url in urls_to_scrape:
             try:
@@ -323,14 +317,12 @@ def main():
         print("[BikeDex Scraper] Nothing parsed to insert.")
         return
 
-    # Upsert on source_url so re-runs never fail on duplicate URLs
     resp = (
         supabase.table("pending_bikes")
         .upsert(rows, on_conflict="source_url")
         .execute()
     )
     print(f"[BikeDex Scraper] Upserted {len(resp.data or [])} bike(s) into pending_bikes.")
-
 
 if __name__ == "__main__":
     main()

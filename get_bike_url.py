@@ -3,8 +3,8 @@ import re
 from playwright.sync_api import sync_playwright
 
 BASE_URL = "https://www.bikewale.com"
-LISTING_BASE = "https://www.bikewale.com/new-bike-search/?bodyStyleIds=15"
-OUTPUT_FILE = "tourer_urls.json"
+LISTING_BASE = "https://www.bikewale.com/new-bike-search/"
+OUTPUT_FILE = "all_bike_urls.json"
 
 BIKE_PATH_RE = re.compile(r"^/[a-z0-9-]+-bikes/[a-z0-9-]+/$")
 UPCOMING_MARKERS = (
@@ -57,9 +57,32 @@ def collect_links_from_page(page):
     return found
 
 
-def main():
+def fetch_all_bike_urls(page, max_pages=30) -> list[str]:
+    """Discovers all unique, on-sale bike URLs across BikeWale using an existing Playwright page."""
     all_urls = set()
 
+    for page_num in range(1, max_pages + 1):
+        url = LISTING_BASE if page_num == 1 else f"{LISTING_BASE}?page={page_num}"
+        print(f"\nScanning listing page {page_num}: {url}")
+
+        page.goto(url, wait_until="networkidle", timeout=45000)
+        page.wait_for_timeout(1200)
+
+        page_links = collect_links_from_page(page)
+        new_links = page_links - all_urls
+
+        print(f"  Found {len(page_links)} on-sale bike links ({len(new_links)} new)")
+
+        if not new_links:
+            print("  No new bikes found — reached the end.")
+            break
+
+        all_urls.update(new_links)
+
+    return sorted(all_urls)
+
+
+def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
@@ -70,34 +93,13 @@ def main():
             )
         )
         page = context.new_page()
-
-        page_num = 1
-        while page_num <= 15:
-            url = LISTING_BASE if page_num == 1 else f"{LISTING_BASE}page-{page_num}/"
-            print(f"\nScanning page {page_num}: {url}")
-
-            page.goto(url, wait_until="networkidle", timeout=45000)
-            page.wait_for_timeout(1200)
-
-            page_links = collect_links_from_page(page)
-            new_links = page_links - all_urls
-
-            print(f"  Found {len(page_links)} on-sale bike links ({len(new_links)} new)")
-
-            if not new_links:
-                print("  No new bikes found — reached the end.")
-                break
-
-            all_urls.update(new_links)
-            page_num += 1
-
+        sorted_urls = fetch_all_bike_urls(page)
         browser.close()
 
-    sorted_urls = sorted(all_urls)
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted_urls, f, indent=2)
 
-    print(f"\nSaved {len(sorted_urls)} unique on-sale street bike URLs to {OUTPUT_FILE}")
+    print(f"\nSaved {len(sorted_urls)} unique on-sale bike URLs to {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
