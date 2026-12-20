@@ -1,6 +1,8 @@
 import json
 import re
 from playwright.sync_api import sync_playwright
+import os
+from supabase import create_client, Client
 
 TEST_URLS = [
   "https://www.bikewale.com/aprilia-bikes/tuono-660/",
@@ -15,6 +17,58 @@ TEST_URLS = [
   "https://www.bikewale.com/bajaj-bikes/pulsar-n160/",
   "https://www.bikewale.com/bajaj-bikes/pulsar-n250-ss/"
 ]
+
+def get_supabase_client() -> Client:
+    url = os.environ["SUPABASE_URL"]
+    key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+    return create_client(url, key)
+
+
+def map_to_supabase_row(record: dict) -> dict:
+    """Maps a parsed BikeWale dict to the exact Supabase `pending_bikes` schema."""
+    price_low = record.get("price_low")
+    price_high = record.get("price_high")
+    mileage = record.get("mileage_owner")
+    if mileage is None:
+        mileage = record.get("mileage_arai")
+
+    return {
+        "brand": record.get("brand"),
+        "model": record.get("model"),
+        "category": record.get("body_style"),
+        "price_inr": price_low,
+        "price_low": price_low,
+        "price_high": price_high,
+        "engine_cc": record.get("displacement_cc"),
+        "power_bhp": record.get("max_power_bhp"),
+        "torque_nm": record.get("max_torque_nm"),
+        "mileage_kmpl": mileage,
+        "weight_kg": record.get("kerb_weight_kg"),
+        "ground_clearance_mm": record.get("ground_clearance_mm"),
+        "fuel_tank_l": record.get("fuel_tank_l"),
+        "seat_height_mm": record.get("seat_height_mm"),
+        "top_speed_kmph": record.get("top_speed_kmph"),
+        "cylinders": record.get("cylinders"),
+        "cooling_system": record.get("cooling_system"),
+        "transmission": record.get("transmission"),
+        "front_brake": record.get("front_brake"),
+        "rear_brake": record.get("rear_brake"),
+        "wheel_type": record.get("wheel_type"),
+        "release_date": record.get("release_date"),
+        "image_url": record.get("image_url"),
+        "source_url": record.get("url"),
+    }
+
+
+def fetch_existing_urls(supabase: Client) -> set[str]:
+    """Collects all source_url values already in `bikes` and `pending_bikes`."""
+    existing = set()
+    for table in ("bikes", "pending_bikes"):
+        resp = supabase.table(table).select("source_url").execute()
+        for row in resp.data or []:
+            if row.get("source_url"):
+                existing.add(row["source_url"].strip())
+    return existing
 
 def extract_number(text):
     if not text:
@@ -234,6 +288,17 @@ def parse_bike(page, url):
 
 
 def main():
+    supabase = get_supabase_client()
+    existing_urls = fetch_existing_urls(supabase)
+
+    urls_to_scrape = [u for u in TEST_URLS if u.strip() not in existing_urls]
+    if not urls_to_scrape:
+        print("[BikeDex Scraper] No new bikes to scrape.")
+        return
+
+    print(f"[BikeDex Scraper] Scraping {len(urls_to_scrape)} new bike(s)...")
+
+    rows = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
@@ -245,12 +310,26 @@ def main():
         )
         page = context.new_page()
 
-        results = [parse_bike(page, url) for url in TEST_URLS]
+        for url in urls_to_scrape:
+            try:
+                parsed = parse_bike(page, url)
+                rows.append(map_to_supabase_row(parsed))
+            except Exception as exc:
+                print(f"[WARN] Failed to scrape {url}: {exc}")
+
         browser.close()
 
-    print("\n================ PARSED RESULTS ================")
-    for r in results:
-        print(json.dumps(r, indent=2))
+    if not rows:
+        print("[BikeDex Scraper] Nothing parsed to insert.")
+        return
+
+    # Upsert on source_url so re-runs never fail on duplicate URLs
+    resp = (
+        supabase.table("pending_bikes")
+        .upsert(rows, on_conflict="source_url")
+        .execute()
+    )
+    print(f"[BikeDex Scraper] Upserted {len(resp.data or [])} bike(s) into pending_bikes.")
 
 
 if __name__ == "__main__":
