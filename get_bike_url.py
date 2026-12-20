@@ -3,7 +3,6 @@ import re
 from playwright.sync_api import sync_playwright
 
 BASE_URL = "https://www.bikewale.com"
-LISTING_BASE = "https://www.bikewale.com/new-bike-search/"
 OUTPUT_FILE = "all_bike_urls.json"
 
 BIKE_PATH_RE = re.compile(r"^/[a-z0-9-]+-bikes/[a-z0-9-]+/$")
@@ -15,9 +14,37 @@ UPCOMING_MARKERS = (
     "unlaunched",
 )
 
+BRAND_PATHS = [
+    "/aprilia-bikes/",
+    "/bajaj-bikes/",
+    "/benelli-bikes/",
+    "/bmw-bikes/",
+    "/brixton-bikes/",
+    "/bsa-bikes/",
+    "/ducati-bikes/",
+    "/harleydavidson-bikes/",
+    "/hero-bikes/",
+    "/honda-bikes/",
+    "/husqvarna-bikes/",
+    "/indian-bikes/",
+    "/jawa-bikes/",
+    "/kawasaki-bikes/",
+    "/keeway-bikes/",
+    "/ktm-bikes/",
+    "/motoguzzi-bikes/",
+    "/motomorini-bikes/",
+    "/qjmotor-bikes/",
+    "/royalenfield-bikes/",
+    "/suzuki-bikes/",
+    "/triumph-bikes/",
+    "/tvs-bikes/",
+    "/yamaha-bikes/",
+    "/yezdi-bikes/",
+    "/zontes-bikes/",
+]
+
 
 def is_upcoming_card(anchor):
-    """Checks the text of the card wrapping the link to skip upcoming bikes."""
     try:
         card_text = anchor.evaluate(
             """el => {
@@ -31,10 +58,9 @@ def is_upcoming_card(anchor):
 
 
 def collect_links_from_page(page):
-    """Scrolls down to load lazy cards and extracts only on-sale bike URLs."""
-    for _ in range(5):
+    for _ in range(4):
         page.mouse.wheel(0, 1500)
-        page.wait_for_timeout(400)
+        page.wait_for_timeout(300)
 
     found = set()
     scope = page.locator("main").first if page.locator("main").count() > 0 else page
@@ -45,7 +71,6 @@ def collect_links_from_page(page):
             continue
 
         clean_path = href.split("?", 1)[0].split("#", 1)[0]
-
         if clean_path.startswith("/compare-bikes/"):
             continue
         if not BIKE_PATH_RE.match(clean_path):
@@ -57,27 +82,22 @@ def collect_links_from_page(page):
     return found
 
 
-def fetch_all_bike_urls(page, max_pages=30) -> list[str]:
-    """Discovers all unique, on-sale bike URLs across BikeWale using an existing Playwright page."""
+def fetch_all_bike_urls(page) -> list[str]:
+    """Discovers unique, on-sale bike URLs across BikeWale brand pages."""
     all_urls = set()
 
-    for page_num in range(1, max_pages + 1):
-        url = LISTING_BASE if page_num == 1 else f"{LISTING_BASE}?page={page_num}"
-        print(f"\nScanning listing page {page_num}: {url}")
-
-        page.goto(url, wait_until="networkidle", timeout=45000)
-        page.wait_for_timeout(1200)
-
-        page_links = collect_links_from_page(page)
-        new_links = page_links - all_urls
-
-        print(f"  Found {len(page_links)} on-sale bike links ({len(new_links)} new)")
-
-        if not new_links:
-            print("  No new bikes found — reached the end.")
-            break
-
-        all_urls.update(new_links)
+    for path in BRAND_PATHS:
+        url = BASE_URL + path
+        print(f"Scanning brand page: {url}")
+        try:
+            page.goto(url, wait_until="networkidle", timeout=45000)
+            page.wait_for_timeout(800)
+            page_links = collect_links_from_page(page)
+            new_links = page_links - all_urls
+            print(f"  Found {len(page_links)} bike link(s) ({len(new_links)} new)")
+            all_urls.update(new_links)
+        except Exception as exc:
+            print(f"  [WARN] Failed scanning {url}: {exc}")
 
     return sorted(all_urls)
 
