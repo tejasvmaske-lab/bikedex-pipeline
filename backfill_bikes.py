@@ -28,16 +28,18 @@ def normalize(text: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def find_best_url(brand: str, model: str, live_urls: list[str]) -> str | None:
+def find_best_url(brand: str, model: str, live_urls: list[str], used_urls: set[str]) -> str | None:
     b_norm = normalize(brand)
     m_norm = normalize(model)
-    m_tokens = set(re.findall(r"[a-z0-9]+", model.lower()))
-
     exact_key = b_norm + m_norm
+
     best_url = None
     best_score = 0
 
     for u in live_urls:
+        if u in used_urls:
+            continue
+
         parts = [seg for seg in u.strip("/").split("/") if seg]
         if len(parts) < 2:
             continue
@@ -46,23 +48,17 @@ def find_best_url(brand: str, model: str, live_urls: list[str]) -> str | None:
 
         if url_brand != b_norm:
             continue
+
+        # 1. Exact brand + model match
         if (url_brand + url_model) == exact_key:
             return u
 
-        # Substring match (e.g. "42bobber" inside "allstars42bobber")
-        if url_model and (url_model in m_norm or m_norm in url_model):
-            score = len(url_model) + 10
+        # 2. Strict substring match (prefer longer, closer matches)
+        if url_model and len(url_model) >= 4 and (url_model in m_norm or m_norm in url_model):
+            score = len(url_model)
             if score > best_score:
                 best_score = score
                 best_url = u
-            continue
-
-        # Token overlap fallback
-        u_tokens = set(re.findall(r"[a-z0-9]+", parts[-1].lower()))
-        overlap = len(m_tokens & u_tokens)
-        if overlap > 0 and overlap > best_score:
-            best_score = overlap
-            best_url = u
 
     return best_url
 
@@ -70,7 +66,10 @@ def find_best_url(brand: str, model: str, live_urls: list[str]) -> str | None:
 def main():
     supabase = get_supabase_client()
 
-    # Fetch existing bikes that are missing image_url
+    # Track already-assigned source_urls to avoid unique constraint collisions
+    existing_resp = supabase.table("bikes").select("source_url").execute()
+    used_urls = {r["source_url"] for r in (existing_resp.data or []) if r.get("source_url")}
+
     resp = (
         supabase.table("bikes")
         .select("id, brand, model, source_url, " + ", ".join(BACKFILL_FIELDS))
@@ -95,8 +94,9 @@ def main():
         )
         page = context.new_page()
 
-        print("[Backfill] Fetching live BikeWale URLs for matching...")
+        print("[Backfill] Fetching live BikeWale URLs across brand pages...")
         live_urls = fetch_all_bike_urls(page)
+        print(f"[Backfill] Discovered {len(live_urls)} total live bike URL(s).")
 
         updated_count = 0
         for row in rows_to_fill:
@@ -106,17 +106,16 @@ def main():
             target_url = row.get("source_url")
 
             if not target_url:
-                target_url = find_best_url(brand, model, live_urls)
+                target_url = find_best_url(brand, model, live_urls, used_urls)
 
             if not target_url:
-                print(f"[SKIP] No matching BikeWale URL for: {brand} {model} (id={bike_id})")
+                print(f"[SKIP] No exact/strict match for: {brand} {model} (id={bike_id})")
                 continue
 
             try:
                 parsed = parse_bike(page, target_url)
                 mapped = map_to_supabase_row(parsed)
 
-                # Only fill columns that are currently NULL/empty
                 patch = {
                     field: mapped.get(field)
                     for field in BACKFILL_FIELDS
@@ -128,8 +127,9 @@ def main():
                     continue
 
                 supabase.table("bikes").update(patch).eq("id", bike_id).execute()
+                used_urls.add(target_url)
                 updated_count += 1
-                print(f"[OK] Updated {brand} {model}: {list(patch.keys())}")
+                print(f"[OK] Updated {brand} {model} -> {target_url}")
             except Exception as exc:
                 print(f"[WARN] Failed backfill for {brand} {model} ({target_url}): {exc}")
 
