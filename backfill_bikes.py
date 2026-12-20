@@ -28,6 +28,45 @@ def normalize(text: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+def find_best_url(brand: str, model: str, live_urls: list[str]) -> str | None:
+    b_norm = normalize(brand)
+    m_norm = normalize(model)
+    m_tokens = set(re.findall(r"[a-z0-9]+", model.lower()))
+
+    exact_key = b_norm + m_norm
+    best_url = None
+    best_score = 0
+
+    for u in live_urls:
+        parts = [seg for seg in u.strip("/").split("/") if seg]
+        if len(parts) < 2:
+            continue
+        url_brand = normalize(parts[-2].replace("-bikes", ""))
+        url_model = normalize(parts[-1])
+
+        if url_brand != b_norm:
+            continue
+        if (url_brand + url_model) == exact_key:
+            return u
+
+        # Substring match (e.g. "42bobber" inside "allstars42bobber")
+        if url_model and (url_model in m_norm or m_norm in url_model):
+            score = len(url_model) + 10
+            if score > best_score:
+                best_score = score
+                best_url = u
+            continue
+
+        # Token overlap fallback
+        u_tokens = set(re.findall(r"[a-z0-9]+", parts[-1].lower()))
+        overlap = len(m_tokens & u_tokens)
+        if overlap > 0 and overlap > best_score:
+            best_score = overlap
+            best_url = u
+
+    return best_url
+
+
 def main():
     supabase = get_supabase_client()
 
@@ -56,16 +95,8 @@ def main():
         )
         page = context.new_page()
 
-        # Build a lookup map from normalized slug -> live BikeWale URL
         print("[Backfill] Fetching live BikeWale URLs for matching...")
         live_urls = fetch_all_bike_urls(page)
-        url_by_slug = {}
-        for u in live_urls:
-            parts = [seg for seg in u.strip("/").split("/") if seg]
-            if len(parts) >= 2:
-                brand_slug = normalize(parts[-2].replace("-bikes", ""))
-                model_slug = normalize(parts[-1])
-                url_by_slug[brand_slug + model_slug] = u
 
         updated_count = 0
         for row in rows_to_fill:
@@ -75,8 +106,7 @@ def main():
             target_url = row.get("source_url")
 
             if not target_url:
-                key = normalize(brand) + normalize(model)
-                target_url = url_by_slug.get(key)
+                target_url = find_best_url(brand, model, live_urls)
 
             if not target_url:
                 print(f"[SKIP] No matching BikeWale URL for: {brand} {model} (id={bike_id})")
